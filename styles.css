@@ -123,7 +123,7 @@
   }
   #add-person:focus { border-color: #9090b0; }
   .add-suggestions {
-    position: absolute; top: 100%; left: 0; width: 260px; background: #ffffff;
+    position: absolute; top: 100%; right: 0; width: 260px; background: #ffffff;
     border: 1px solid #e0e0e0; border-radius: 8px; max-height: 200px; overflow-y: auto;
     z-index: 100; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.1);
   }

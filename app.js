@@ -345,6 +345,20 @@ async function fetchFromSupabase() {
 
 function applyPresetOrWelcome() {
   const urlParams = new URLSearchParams(window.location.search);
+  const peopleParam = urlParams.get('people');
+  if (peopleParam) {
+    const ids = peopleParam.split(',').map(s => s.trim()).filter(id => ALL_FOUNDERS.some(f => f.id === id));
+    if (ids.length > 0) {
+      if (window.posthog) posthog.capture('people_url_loaded', { people_count: ids.length });
+      removedIds = ALL_FOUNDERS.filter(f => !ids.includes(f.id)).map(f => f.id);
+      setStorageItem('localStorage', 'wn-removed', JSON.stringify(removedIds));
+      applyRemovals(); refresh(); updateRestoreBtn();
+      activePreset = '__myo__';
+      showMakeYourOwn();
+      updatePresetBtns();
+      return;
+    }
+  }
   const presetParam = urlParams.get('preset');
   if (presetParam) {
     const presetName = Object.keys(PRESETS).find(k =>
@@ -384,7 +398,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       applyPresetOrWelcome();
 
       // Always refresh in the background so local data edits show up quickly.
-      fetchFromSupabase().then(() => { refresh(); }).catch(() => {});
+      // Keep a group or people view that was applied above.
+      const keepView = FOUNDERS_DATA.length < ALL_FOUNDERS.length;
+      fetchFromSupabase().then(() => {
+        if (keepView || activePreset !== null) applyRemovals();
+        refresh();
+      }).catch(() => {});
       return; // skip the normal fetch flow below
     } catch(e) {
       // Cache parse error, fall through to normal fetch
@@ -1505,13 +1524,6 @@ function removePerson(id) {
   refresh();
   updateRestoreBtn();
   if (typeof updateMyoCounter === 'function') updateMyoCounter();
-  // Sync MYO suggestion chip styles
-  document.querySelectorAll('#myo-suggestions button[data-founder-id]').forEach(chip => {
-    const on = !removedIds.includes(chip.dataset.founderId);
-    chip.style.background = on ? '#1d9bf0' : '#f0f0f0';
-    chip.style.color = on ? '#fff' : '#666';
-    chip.style.borderColor = on ? '#1d9bf0' : '#d0d0d0';
-  });
 }
 
 function restoreAll() {
@@ -1568,6 +1580,56 @@ function clearAll() {
   updateRestoreBtn();
 }
 
+function isFullChart() {
+  return activePreset === null && FOUNDERS_DATA.length === ALL_FOUNDERS.length;
+}
+
+// Picking a search result builds a Make Your Own view: from the full chart
+// it starts with only that person; otherwise it adds them to who is showing.
+function addFromSearch(fid) {
+  const showing = new Set(FOUNDERS_DATA.map(f => f.id));
+  const wasShowing = !isFullChart() && showing.has(fid);
+  if (isFullChart()) showing.clear();
+  showing.add(fid);
+  removedIds = ALL_FOUNDERS.filter(f => !showing.has(f.id)).map(f => f.id);
+  setStorageItem('localStorage', 'wn-removed', JSON.stringify(removedIds));
+  applyRemovals(); refresh(); updateRestoreBtn();
+  if (activePreset !== '__myo__') {
+    activePreset = '__myo__';
+    showMakeYourOwn();
+  }
+  updateMyoCounter();
+  updatePresetBtns();
+  if (wasShowing) {
+    // Flash the name on the chart
+    document.querySelectorAll(`[data-founder="${fid}"]`).forEach(t => {
+      t.setAttribute('opacity', '1');
+      t.setAttribute('font-weight', 'bold');
+      setTimeout(() => { t.setAttribute('opacity', '0.7'); t.setAttribute('font-weight', 'normal'); }, 2000);
+    });
+  }
+}
+
+// Keep ?people= in the address bar in sync while Make Your Own is active.
+function syncPeopleParam() {
+  if (ALL_FOUNDERS.length === 0) return;
+  const params = new URLSearchParams(location.search);
+  const ids = activePreset === '__myo__'
+    ? ALL_FOUNDERS.filter(f => !removedIds.includes(f.id)).map(f => f.id)
+    : [];
+  if (ids.length > 0) {
+    params.set('people', ids.join(','));
+    params.delete('preset');
+  } else {
+    params.delete('people');
+  }
+  const qs = params.toString().replace(/%2C/g, ',');
+  const next = location.pathname + (qs ? `?${qs}` : '') + location.hash;
+  if (next !== location.pathname + location.search + location.hash) {
+    history.replaceState(history.state, '', next);
+  }
+}
+
 // Add person search — searches Wikipedia for anyone
 const addInput = document.getElementById('add-person');
 const suggestions = document.getElementById('add-suggestions');
@@ -1579,57 +1641,22 @@ addInput.addEventListener('input', () => {
   if (q.length < 2) { suggestions.classList.remove('show'); suggestionsOpen = false; return; }
 
   clearTimeout(searchTimeout);
-  searchTimeout = setTimeout(async () => {
+  searchTimeout = setTimeout(() => {
     if (window.posthog) posthog.capture('founder_searched', { query: q });
     const ql = q.toLowerCase();
-    // Founders currently on chart that match
-    const onChart = getFiltered().filter(f => f.name.toLowerCase().includes(ql));
-    // Founders removed from chart that match
-    const removed = ALL_FOUNDERS.filter(f => f.name.toLowerCase().includes(ql) && removedIds.includes(f.id));
+    const showing = new Set(FOUNDERS_DATA.map(f => f.id));
+    const fullChart = isFullChart();
+    const matches = ALL_FOUNDERS.filter(f => f.name.toLowerCase().includes(ql)).slice(0, 8);
 
-    let html = '';
-
-    // Show removed founders (can restore)
-    if (removed.length > 0) {
-      html += removed.slice(0, 3).map(f => {
-        const color = BROAD_COLORS[f.primarySector] || '#6b7280';
-        return `<div class="add-suggestion" data-restore="${f.id}">
-          <span class="sg-dot" style="background:${color}"></span>
-          <span><span class="sg-name">${escapeHtml(f.name)}</span> <span class="sg-sub">removed \u2014 click to restore</span></span>
-        </div>`;
-      }).join('');
-    }
-
-    // Show on-chart matches (for quick find/highlight)
-    if (onChart.length > 0) {
-      html += onChart.slice(0, 5).map(f => {
-        const color = BROAD_COLORS[f.primarySector] || '#6b7280';
-        return `<div class="add-suggestion" data-highlight="${f.id}">
-          <span class="sg-dot" style="background:${color}"></span>
-          <span><span class="sg-name">${escapeHtml(f.name)}</span> <span class="sg-sub">on chart</span></span>
-        </div>`;
-      }).join('');
-    }
-
-    // Search Supabase for founders not in local data at all
-    try {
-      const dbFounders = await fetchFounderRows(q);
-      if (dbFounders) {
-        const newFromDb = dbFounders.filter(r => !ALL_FOUNDERS.some(f => f.id === r.id));
-        if (newFromDb.length > 0) {
-          html += `<div style="padding:4px 12px;color:#aaa;font-size:10px;text-transform:uppercase;letter-spacing:0.5px">From database</div>`;
-          html += newFromDb.slice(0, 5).map(r => {
-            const color = BROAD_COLORS[r.primary_sector] || '#6b7280';
-            return `<div class="add-suggestion" data-db-id="${r.id}" data-db-name="${r.name}" data-db-sector="${r.primary_sector}">
-              <span class="sg-dot" style="background:${color}"></span>
-              <span><span class="sg-name">${escapeHtml(r.name)}</span> <span class="sg-sub">${escapeHtml(r.primary_sector)}</span></span>
-            </div>`;
-          }).join('');
-        }
-      }
-    } catch(e) { /* DB search error */ }
-
-    // DB-only search — no Wikipedia
+    let html = matches.map(f => {
+      const color = BROAD_COLORS[f.primarySector] || '#6b7280';
+      const label = fullChart ? 'view' : (showing.has(f.id) ? 'on chart' : 'add');
+      return `<div class="add-suggestion" data-pick="${f.id}">
+        <span class="sg-dot" style="background:${color}"></span>
+        <span class="sg-name">${escapeHtml(f.name)}</span>
+        <span class="sg-sub" style="margin-left:auto">${label}</span>
+      </div>`;
+    }).join('');
 
     if (!html) html = `<div class="add-suggestion"><span class="sg-sub">No results for "${escapeHtml(q)}"</span></div>`;
 
@@ -1637,64 +1664,14 @@ addInput.addEventListener('input', () => {
     suggestions.classList.add('show');
     suggestionsOpen = true;
 
-    // Restore handlers
-    suggestions.querySelectorAll('[data-restore]').forEach(el => {
+    suggestions.querySelectorAll('[data-pick]').forEach(el => {
       el.addEventListener('mousedown', (e) => {
         e.preventDefault();
-        removedIds = removedIds.filter(r => r !== el.dataset.restore);
-        setStorageItem('localStorage', 'wn-removed', JSON.stringify(removedIds));
-        applyRemovals(); refresh(); updateRestoreBtn(); updatePresetBtns();
+        addFromSearch(el.dataset.pick);
         addInput.value = ''; suggestions.classList.remove('show'); suggestionsOpen = false;
       });
     });
 
-    // Highlight on-chart founder
-    suggestions.querySelectorAll('[data-highlight]').forEach(el => {
-      el.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        const fid = el.dataset.highlight;
-        // Flash the name on the chart
-        document.querySelectorAll(`[data-founder="${fid}"]`).forEach(t => {
-          t.setAttribute('opacity', '1');
-          t.setAttribute('font-weight', 'bold');
-          setTimeout(() => { t.setAttribute('opacity', '0.7'); t.setAttribute('font-weight', 'normal'); }, 2000);
-        });
-        addInput.value = ''; suggestions.classList.remove('show'); suggestionsOpen = false;
-      });
-    });
-
-    // Add from Supabase DB
-    suggestions.querySelectorAll('[data-db-id]').forEach(el => {
-      el.addEventListener('mousedown', async (e) => {
-        e.preventDefault();
-        const fid = el.dataset.dbId;
-        el.querySelector('.sg-sub').textContent = 'loading...';
-        try {
-          const [roles, switches] = await Promise.all([
-            fetchRoleRows(0, SUPABASE_PAGE_SIZE, fid),
-            fetchSwitchRows(fid)
-          ]);
-          const newFounder = {
-            name: el.dataset.dbName,
-            id: fid,
-            primarySector: el.dataset.dbSector,
-            roles: (roles || []).map(r => ({
-              company: r.company, role: r.role, sector: r.sector,
-              start: r.start_year, end: r.end_year, note: r.note
-            })),
-            sectorSwitches: (switches || []).map(s => ({
-              from: s.from_sector, to: s.to_sector, year: s.year
-            }))
-          };
-          ALL_FOUNDERS.push(newFounder);
-          FOUNDERS_DATA.push(newFounder);
-          refresh();
-        } catch(e) { /* load error */ }
-        addInput.value = ''; suggestions.classList.remove('show'); suggestionsOpen = false;
-      });
-    });
-
-    // Wikipedia search removed — DB only
   }, 300);
 });
 
@@ -1714,6 +1691,7 @@ allBtn.textContent = `All (${ALL_FOUNDERS.length})`;
 allBtn.addEventListener('click', () => {
   activePreset = null;
   restoreAll();
+  hideMakeYourOwn();
   updatePresetBtns();
 });
 presetsBar.appendChild(allBtn);
@@ -1796,6 +1774,14 @@ function updateMyoCounter() {
       clearBtn.style.pointerEvents = 'none';
     }
   }
+  // Sync MYO suggestion chip styles
+  document.querySelectorAll('#myo-suggestions button[data-founder-id]').forEach(chip => {
+    const on = !removedIds.includes(chip.dataset.founderId);
+    chip.style.background = on ? '#1d9bf0' : '#f0f0f0';
+    chip.style.color = on ? '#fff' : '#666';
+    chip.style.borderColor = on ? '#1d9bf0' : '#d0d0d0';
+  });
+  syncPeopleParam();
 }
 
 const myoSuggestions = [
@@ -1863,7 +1849,10 @@ function showMakeYourOwn() {
     const active = ALL_FOUNDERS.filter(f => !removedIds.includes(f.id));
     const count = active.length;
     const names = active.slice(0, 5).map(f => f.name).join(', ') + (count > 5 ? ` + ${count - 5} more` : '');
-    const tweetText = `${names} — where do tech founders go next?\n\nmake your own: https://esofast.com/where-next`;
+    const shareUrl = count <= 12
+      ? `https://esofast.com/where-next?people=${active.map(f => f.id).join(',')}`
+      : 'https://esofast.com/where-next';
+    const tweetText = `${names} — where do tech founders go next?\n\nmake your own: ${shareUrl}`;
 
     newShare.textContent = 'Capturing...';
     newShare.style.opacity = '0.6';
@@ -2018,12 +2007,14 @@ function updatePresetBtns() {
     btn.classList.toggle('active', btn.dataset.preset === activePreset);
   });
   myoBtn.classList.toggle('active', activePreset === '__myo__');
+  syncPeopleParam();
 }
 
 // Restore all
 document.getElementById('restore-all').addEventListener('click', () => {
   activePreset = null;
   restoreAll();
+  hideMakeYourOwn();
   updatePresetBtns();
 });
 applyRemovals();
