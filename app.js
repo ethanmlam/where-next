@@ -344,6 +344,7 @@ async function fetchFromSupabase() {
 }
 
 function applyPresetOrWelcome() {
+  allBtn.textContent = `All (${ALL_FOUNDERS.length})`;
   const urlParams = new URLSearchParams(window.location.search);
   const peopleParam = urlParams.get('people');
   if (peopleParam) {
@@ -1510,6 +1511,31 @@ function applyRemovals() {
   ALL_FOUNDERS.forEach(f => {
     if (!removedIds.includes(f.id)) FOUNDERS_DATA.push(f);
   });
+  startStepperOnDots();
+}
+
+// When the showing set changes to a partial view, start the mobile era
+// stepper on the first window that has a dot. The full chart keeps its start.
+let _lastShownIds = null;
+function eraWindowHasDots(i, founders) {
+  return founders.some(f => f.roles.some(r => {
+    const start = r.start || 1990; const end = r.end || 2026;
+    return start <= ERAS[i + 1].range[1] && end >= ERAS[i].range[0];
+  }));
+}
+function startStepperOnDots() {
+  const ids = new Set(FOUNDERS_DATA.map(f => f.id));
+  const prev = _lastShownIds;
+  _lastShownIds = ids;
+  if (ids.size === 0 || ids.size === ALL_FOUNDERS.length) return;
+  if (prev && prev.size === ids.size && [...ids].every(id => prev.has(id))) return;
+  const founders = getFiltered();
+  const added = !prev || [...ids].some(id => !prev.has(id));
+  if (!added && eraWindowHasDots(mobileEraIdx, founders)) return;
+  for (let i = 0; i <= MAX_ERA_PAIR; i++) {
+    if (eraWindowHasDots(i, founders)) { mobileEraIdx = i; break; }
+  }
+  updateEraStepper();
 }
 
 let _removeShifts = {}; // track cumulative Y shifts per name row
